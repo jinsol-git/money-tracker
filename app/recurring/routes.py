@@ -59,15 +59,17 @@ def recurring(
         recurring=context,
         back=f"/recurring?{urlencode({'view': active})}",
         rules=rules,
-        category_names={category.id: category.name for group in categories.values() for category in group},
+        category_names={category_id: name for category_id, name in db.execute(select(Category.id, Category.name))},
         message=recurring_view.MESSAGES.get(msg or ""),
         error=recurring_view.ERRORS.get(error or ""),
     )
 
 
 def _new_category(db: Session, name: str, kind: str) -> Category:
-    """같은 이름이 있으면 그것을 쓴다."""
-    existing = db.scalar(select(Category).where(Category.name == name, Category.kind == kind))
+    """같은 이름의 대분류가 있으면 그것을 쓴다. 중분류·소분류는 화면에서 대분류로 묶여 보여 새로 만든 이름이 사라진다."""
+    existing = db.scalar(
+        select(Category).where(Category.name == name, Category.kind == kind, Category.parent_id.is_(None))
+    )
     if existing is not None:
         return existing
     category = Category(

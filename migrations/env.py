@@ -5,6 +5,7 @@ from __future__ import annotations
 from alembic import context
 
 import app.ops_models  # noqa: F401 - 메타데이터에 운영 테이블을 등록한다
+import app.assistant.models  # noqa: F401 - 메타데이터에 비서 테이블을 등록한다
 from app.db import make_engine
 from app.ledger.models import Base
 

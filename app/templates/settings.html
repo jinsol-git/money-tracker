@@ -10,9 +10,15 @@
 {% endmacro %}
 {% block content %}
 <h1>설정</h1>
+<nav class="tabs" aria-label="설정 메뉴"><a href="/settings" aria-current="page">일반</a><a href="/settings/connections">연결</a></nav>
 {% if message %}<p class="notice ok">{{ message }}</p>{% endif %}
 {% if error %}<p class="notice error">{{ error }}</p>{% endif %}
 {% if warnings %}<div class="capsules">{{ warning_ui.warning_list(warnings, "/settings", csrf_token) }}</div>{% endif %}
+
+<section class="card">
+  <h2>홈 화면에 설치</h2>
+  <p class="hint">아이폰이나 아이패드의 Safari에서 공유 → 홈 화면에 추가 → 웹 앱으로 열기를 켜고 추가하세요. 홈 화면에서 가계부 아이콘으로 열 수 있어요.</p>
+</section>
 
 <section class="card">
   <h2>뱅크샐러드 파일 비밀번호</h2>

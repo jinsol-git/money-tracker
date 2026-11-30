@@ -3,7 +3,7 @@
 규칙의 근거는 docs/banksalad-format.md에 정리한 실제 파일의 행 표현이다.
 
 - 성격은 합계를 바꾸므로 정해진 규칙과 사용자 확정으로만 정한다. LLM은 제안만 한다.
-- 비목 순서: 사용자 수정, 사용자 규칙(가맹점 기억 포함), 뱅크샐러드 분류 매핑, 미분류.
+- 비목 순서: 사용자 수정, 사용자 규칙(가맹점 기억 포함), 뱅크샐러드 분류 매핑과 가맹점 사전(merchants.py), 미분류.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
+from app.ledger import merchants
 from app.ledger.recurring import target_key
 
 CHARGE_WINDOW_SECONDS = 5 * 60
@@ -43,44 +44,10 @@ SMALL_DEPOSIT = 1_000
 Source = tuple[str, str, str | None]  # 카테고리를 찾을 뱅크샐러드 분류(타입, 대분류, 소분류)
 
 
-@dataclass(frozen=True)
-class NamedParty:
-    """이름만 봐도 무엇인지 아는 상대. 방향마다 (성격, 카테고리를 찾을 뱅크샐러드 분류)다."""
-
-    words: tuple[str, ...]
-    out: tuple[str, Source | None]
-    into: tuple[str, Source | None]
-
-
-# 뱅크샐러드가 '이체'로만 보내 무엇인지 모르는 거래에 쓴다. 앞의 것이 먼저라 쿠팡이츠가 쿠팡보다 앞에 있다.
-NAMED_PARTIES: tuple[NamedParty, ...] = (
-    NamedParty(
-        ("쿠팡이츠", "배달의민족", "배민", "요기요", "우아한형제들"),
-        ("expense", ("지출", "식비", None)),
-        ("refund", ("지출", "식비", None)),
-    ),
-    NamedParty(
-        ("쿠팡", "11번가", "G마켓", "지마켓", "옥션", "위메프", "티몬", "SSG", "쓱닷컴", "무신사", "29CM", "지그재그",
-         "에이블리", "오늘의집", "컬리", "알리익스프레스", "테무"),
-        ("expense", ("지출", "온라인쇼핑", None)),
-        ("refund", ("지출", "온라인쇼핑", None)),
-    ),
-    NamedParty(("업비트", "빗썸", "코인원", "코빗", "증권"), ("asset_move", None), ("asset_move", None)),
-    NamedParty(
-        ("학원", "교습", "피아노", "태권도", "과외", "레슨"),
-        ("expense", ("지출", "교육/학습", None)),
-        ("refund", ("지출", "교육/학습", None)),
-    ),
-    NamedParty(("로또", "복권"), ("expense", ("지출", "문화/여가", None)), ("income", ("수입", "기타수입", None))),
-    NamedParty(
-        ("메리츠", "화재", "해상", "손해보험", "손보", "생명보험", "삼성생명", "한화생명", "교보생명", "흥국생명", "동양생명",
-         "신한라이프", "라이나"),
-        ("expense", ("지출", "금융", "보험")),
-        ("refund", ("지출", "의료/건강", None)),  # 보험금은 쓴 병원비를 돌려받는 돈으로 본다
-    ),
-)
 PAY_WORDS = ("카카오페이", "네이버페이", "토스", "페이코")  # 머니 계좌가 연결된 페이만 이름으로 정한다
 ONE_WON_SOURCE: Source = ("수입", "금융수입", None)
+CATEGORY_NATURES = frozenset({"expense", "refund", "income"})
+BILL_REASONS = frozenset({"bill_unlinked", "bill_policy_count"})
 
 
 @dataclass(frozen=True)
@@ -152,6 +119,23 @@ class CategoryLookup:
     uncategorized_income: int
     card_bill_unknown: int
     kinds: dict[int, str] = field(default_factory=dict)  # 카테고리마다 지출(expense)인지 수입(income)인지
+    keys: dict[str, int] = field(default_factory=dict)  # 카테고리 키 -> id. 가맹점 사전이 쓴다
+    parents: dict[int, int] = field(default_factory=dict)  # 중분류·소분류 id -> 바로 위 카테고리 id
+
+    def resolve(self, key: str) -> int | None:
+        """사전의 카테고리 키에 맞는 카테고리. 소분류가 없으면 중분류, 중분류가 없으면 대분류다."""
+        middle = key.partition(":")[0]
+        for candidate in (key, middle, middle.partition(".")[0]):
+            if candidate in self.keys:
+                return self.keys[candidate]
+        return None
+
+    def root_of(self, category_id: int) -> int:
+        for _ in range(len(self.parents) + 1):
+            if category_id not in self.parents:
+                break
+            category_id = self.parents[category_id]
+        return category_id
 
 
 @dataclass(frozen=True)
@@ -213,27 +197,19 @@ def _is_own_name(description: str, own_names: Sequence[str]) -> bool:
 
 
 def _named(row: RowView, pays: Sequence[str]) -> tuple[str, str] | None:
-    """이름으로 알아본 (성격, 사유). 통장과 연결된 페이 사이의 돈은 충전이나 내 돈 이동이다."""
-    text = row.description.casefold()
-    if row.instrument_kind in {"account", "savings"}:
-        for word in pays:
-            if word.casefold() in text:
-                return ("funding", "named_charge") if row.amount < 0 else ("internal", "named_pay")
-    for party in NAMED_PARTIES:
-        for word in party.words:
-            if word.casefold() in text:
-                nature, _ = party.out if row.amount < 0 else party.into
-                return nature, f"named:{word}"
-    return None
+    """가맹점 사전으로 알아본 (성격, 사유). 통장과 연결된 페이 사이의 돈은 충전이나 내 돈 이동이다.
 
-
-def named_source(reason: str, amount: int) -> Source | None:
-    """이름으로 정한 거래의 카테고리를 찾을 뱅크샐러드 분류."""
-    word = reason.removeprefix("named:")
-    for party in NAMED_PARTIES:
-        if word in party.words:
-            return (party.out if amount < 0 else party.into)[1]
-    return None
+    페이 이름도 사전과 같이 길이로 견준다. '카카오페이'보다 '카카오페이증권'이 길어 투자로 옮긴 돈이 된다.
+    """
+    outgoing = row.amount < 0
+    extra = pays if row.instrument_kind in {"account", "savings"} else ()
+    hit = merchants.find(row.description, outgoing, extra)
+    if hit is None:
+        return None
+    if hit.merchant is None:
+        return ("funding", "named_charge") if outgoing else ("internal", "named_pay")
+    nature = merchants.nature_of(hit.merchant, outgoing)
+    return None if nature is None else (nature, f"named:{hit.keyword}")
 
 
 def _returned_pairs(rows: Sequence[RowView]) -> dict[int, str]:
@@ -439,12 +415,35 @@ def _bill_nature(row: RowView, cards: dict[str, CardView]) -> tuple[str, str, in
 def category_for(
     row: RowView, nature: str, reason: str, lookup: CategoryLookup
 ) -> tuple[int | None, str]:
-    source: Source = (row.type, row.major, row.minor)
+    """뱅크샐러드 분류로 찾은 카테고리를 가맹점 사전으로 채우거나 좁힌다.
+
+    사전은 이름으로 정한 이체와 뱅크샐러드가 분류하지 못한 거래에 카테고리를 준다. 뱅크샐러드가 분류한 거래는
+    같은 대분류 안에서만 중분류·소분류로 좁힌다. 대분류를 바꾸면 뱅크샐러드와 합계가 달라지기 때문이다.
+    """
     if reason in {"one_won", "small_deposit"}:
-        source = ONE_WON_SOURCE
-    elif reason.startswith("named:"):
-        source = named_source(reason, row.amount) or source
-    return mapped_category(source, nature, reason, lookup)
+        return mapped_category(ONE_WON_SOURCE, nature, reason, lookup)
+    mapped, how = mapped_category((row.type, row.major, row.minor), nature, reason, lookup)
+    if nature not in CATEGORY_NATURES or reason in BILL_REASONS:
+        return mapped, how
+    found = _dictionary_category(row, nature, lookup)
+    if found is None:
+        return mapped, how
+    unmapped = mapped in (None, lookup.uncategorized_expense, lookup.uncategorized_income)
+    if reason.startswith("named:") or unmapped or lookup.root_of(found) == lookup.root_of(mapped):
+        return found, "map"
+    return mapped, how
+
+
+def _dictionary_category(row: RowView, nature: str, lookup: CategoryLookup) -> int | None:
+    hit = merchants.find(row.description, row.amount < 0)
+    if hit is None or hit.merchant is None:
+        return None
+    key = merchants.category_key_of(hit.merchant, nature, card_refund=row.type == "지출")
+    category = lookup.resolve(key) if key else None
+    wanted = "income" if nature == "income" else "expense"
+    if category is None or lookup.kinds.get(category, wanted) != wanted:
+        return None
+    return category
 
 
 def mapped_category(

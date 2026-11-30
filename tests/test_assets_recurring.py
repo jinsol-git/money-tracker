@@ -1270,11 +1270,12 @@ def test_rule_applies_to_future_imports(client, session):
 def test_new_category_is_created_and_reused(client, session):
     load(session, LEDGER)
     save_rule(client, new_category="모임·회비")
-    category = session.scalars(select(Category).where(Category.name == "모임·회비")).one()
+    mine = select(Category).where(Category.name == "모임·회비", Category.parent_id.is_(None))  # 같은 이름의 중분류가 있다
+    category = session.scalars(mine).one()
     assert (category.kind, category.is_system) == ("expense", False)
     assert splits_of(session, "집주인", -500_000)[0].category_id == category.id
     save_rule(client, description="단골식당", new_category="모임·회비", nature="expense")
-    assert len(session.scalars(select(Category).where(Category.name == "모임·회비")).all()) == 1
+    assert len(session.scalars(mine).all()) == 1
     assert "모임·회비" in client.client.get("/transactions").text
     breakdown = {line.category_name for line in reports.category_breakdown(session)}
     assert "모임·회비" in breakdown

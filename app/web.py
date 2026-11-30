@@ -15,6 +15,8 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import Engine
 
 from app.assets.routes import router as assets_router
+from app.assistant.mcp import router as assistant_mcp_router
+from app.assistant.routes import router as assistant_router
 from app.auth import sessions
 from app.auth.gate import MfaRequired, NotAuthenticated, gate
 from app.auth.google import GoogleClient
@@ -32,7 +34,8 @@ from app.settings.routes import router as settings_router
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 # 앱에 라우터를 등록하는 유일한 목록이다. 관문 테스트도 이 목록의 모든 경로를 검사한다.
-ROUTERS = (home_router, pages_router, assets_router, recurring_router, auth_router, settings_router, ingest_router)
+ROUTERS = (home_router, pages_router, assets_router, recurring_router, auth_router, settings_router, ingest_router,
+           assistant_router, assistant_mcp_router)
 
 
 def format_kst(value: datetime, pattern: str = "%Y-%m-%d %H:%M") -> str:
@@ -111,4 +114,5 @@ def create_app(
         application.mount("/css", StaticFiles(directory=PROJECT_ROOT / "public" / "css"), name="css")
         application.mount("/js", StaticFiles(directory=PROJECT_ROOT / "public" / "js"), name="js")
         application.mount("/fonts", StaticFiles(directory=PROJECT_ROOT / "public" / "fonts"), name="fonts")
+        application.mount("/install", StaticFiles(directory=PROJECT_ROOT / "public" / "install"), name="install")
     return application

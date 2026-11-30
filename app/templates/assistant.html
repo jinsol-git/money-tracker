@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% set nav = "assistant" %}
+{% block title %}비서 공간 · 가계부{% endblock %}
+{% macro transaction(note) %}
+  <strong>{{ note.details.description or '거래 설명 없음' }}</strong>
+  <span class="assistant-meta">{{ note.details.when | replace('T', ' ') }} · {{ note.details.amount | signed_won }}</span>
+{% endmacro %}
+{% macro dismiss(note) %}
+  <form method="post" action="/assistant/review/{{ note.id }}/dismiss">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="button" type="submit">숨기기</button>
+  </form>
+{% endmacro %}
+{% block content %}
+<div class="assistant-head"><h1>비서 공간</h1><a href="/settings/connections">연결 설정</a></div>
+<nav class="tabs" aria-label="비서 대화">
+  {% for item in rooms %}
+  <a href="/assistant?thread={{ item.id }}"{% if item.id == room.id %} aria-current="page"{% endif %}>{{ item.title }}</a>
+  {% endfor %}
+</nav>
+<details class="assistant-new-thread">
+  <summary>새 대화</summary>
+  <form method="post" action="/assistant/thread" class="assistant-actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="visually-hidden" for="assistant-room-title">대화 이름</label>
+    <input id="assistant-room-title" name="title" placeholder="대화 이름" maxlength="80" required>
+    <button class="button" type="submit">만들기</button>
+  </form>
+</details>
+{% if message %}<p class="notice {{ 'error' if error else 'ok' }}" role="status">{{ message }}</p>{% endif %}
+{% if grok_link %}
+<section class="card assistant-head"><h2>요청이 준비됐어요</h2><a class="button primary" href="{{ grok_link }}">대화창 열기</a></section>
+{% endif %}
+
+{% if suggestions %}
+<section class="card assistant-review" aria-labelledby="assistant-review-title">
+  <div class="assistant-head"><h2 id="assistant-review-title">분류 후보</h2><span class="hint">{{ suggestions | length }}건</span></div>
+  <form id="assistant-approve" class="assistant-approve-bar" method="post" action="/assistant/review/approve" data-assistant-approve>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="assistant-check" data-assistant-select-all hidden><input type="checkbox"> 현재 목록 전체 선택</label>
+    <button class="button primary" type="submit" data-assistant-approve-button>선택 승인</button>
+  </form>
+  <ul class="assistant-list">
+    {% for note in suggestions %}
+    <li class="assistant-review-item" id="entry-{{ note.id }}">
+      <label class="assistant-check assistant-option">
+        <input form="assistant-approve" type="checkbox" name="selected" value="{{ note.id }}" data-assistant-candidate>
+        <span>{{ transaction(note) }}<span class="pill plain">{{ note.details.proposed_label }}</span><small class="assistant-text">{{ note.body }}</small></span>
+      </label>
+      {{ dismiss(note) }}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% if questions %}
+<section class="card" aria-labelledby="assistant-questions-title">
+  <h2 id="assistant-questions-title">확인이 필요한 거래</h2>
+  <ul class="assistant-list">
+    {% for note in questions %}
+    <li id="entry-{{ note.id }}">
+      <div>{{ transaction(note) }}</div>
+      <p class="assistant-text">{{ note.body }}</p>
+      <div class="assistant-actions">
+        <form method="post" action="/assistant/questions/{{ note.id }}/answer" class="assistant-answer">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label class="visually-hidden" for="answer-{{ note.id }}">{{ note.details.description }} 거래 답변</label>
+          <input id="answer-{{ note.id }}" name="answer" value="{{ note.details.answer | default('') }}" placeholder="이 거래는…" maxlength="700" required>
+          <button class="button" type="submit">{{ '답변 수정' if note.details.answer else '답 남기기' }}</button>
+        </form>
+        {{ dismiss(note) }}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% if review_page or next_review %}
+<nav class="assistant-actions assistant-pagination" aria-label="분류 검토 목록">
+  {% if review_page %}<a href="/assistant?review_page={{ [review_page - 30, 0] | max }}">이전 후보</a>{% endif %}
+  {% if next_review %}<a href="/assistant?review_page={{ next_review }}">다음 후보</a>{% endif %}
+</nav>
+{% endif %}
+
+<section class="card" aria-labelledby="assistant-history-title">
+  <h2 id="assistant-history-title">{{ '보고와 메모' if room.id == 1 else room.title }}</h2>
+  {% if not timeline %}<p class="hint">아직 남긴 기록이 없습니다.</p>{% endif %}
+  <ul class="assistant-list">
+    {% for note in timeline %}
+    <li id="entry-{{ note.id }}">
+      <div class="assistant-meta">{{ '나' if note.kind == 'owner_note' else '비서' }} · {{ note.created_at | kst }}</div>
+      {% if note.title %}<h3>{{ note.title }}</h3>{% endif %}
+      {% if note.kind in ('question', 'suggestion') %}
+      {{ transaction(note) }}
+      <small class="hint">{{ '장부에 반영됨' if note.details.change_set else '확인 완료' }}</small>
+      {% endif %}
+      <p class="assistant-text">{{ note.body }}</p>
+      {% if note.kind == 'report' and note.details.sources %}
+      <nav class="assistant-actions" aria-label="보고 근거">
+        {% for key in note.details.sources if key in source_links %}
+        <a href="{{ source_links[key][1] }}">{{ source_links[key][0] }}</a>
+        {% endfor %}
+      </nav>
+      {% endif %}
+      {% if note.details.answer %}<p class="assistant-text assistant-meta">내 답변 · {{ note.details.answer }}</p>{% endif %}
+      {% if note.kind == 'owner_note' %}
+      <form method="post" action="/assistant/messages/{{ note.id }}/share">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="button" type="submit">이어서 이야기하기</button>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% if history or next_history %}
+  <nav class="assistant-actions assistant-pagination" aria-label="비서 기록 페이지">
+    {% if history %}<a href="/assistant?thread={{ room.id }}&amp;history={{ [history - 40, 0] | max }}">최근 기록</a>{% endif %}
+    {% if next_history %}<a href="/assistant?thread={{ room.id }}&amp;history={{ next_history }}">이전 기록</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>
+<section class="card" id="assistant-compose" aria-labelledby="assistant-compose-title">
+  <h2 id="assistant-compose-title">비서에게 남길 말</h2>
+  <form method="post" action="/assistant/message" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="thread" value="{{ room.id }}">
+    <label class="visually-hidden" for="assistant-message">메모</label>
+    <textarea id="assistant-message" name="body" rows="4" maxlength="3000" placeholder="메모를 남기세요" required></textarea>
+    <div class="assistant-actions">
+      <button class="button" name="action" value="save" type="submit">메모 남기기</button>
+      <button class="button primary" name="action" value="share" type="submit">요청하기</button>
+    </div>
+  </form>
+</section>
+{% endblock %}

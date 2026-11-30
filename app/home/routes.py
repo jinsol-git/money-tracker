@@ -9,6 +9,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
 from app import chart_widgets
+from app.assistant.store import latest_dashboard_note, pending_review_count
 from app.deps import get_db, now_of, render
 from app.format import kst_today, link, month_end, next_month, previous_month, valid_month
 from app.home import overview, widgets
@@ -81,6 +82,8 @@ def home(
         request,
         "home.html",
         review_badge=pending,
+        assistant_report=latest_dashboard_note(db),
+        assistant_pending=pending_review_count(db),
         warnings=state.system_warnings(db, now),
         message=MESSAGES.get(msg or ""),
         has_data=bool(months),

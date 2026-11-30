@@ -26,17 +26,50 @@ KINDS = {
     OTHER_ACCOUNT: "account",
     PAY: "pay_usage",
 }
+CATEGORY_IDS = {
+    "food": 10,
+    "food.delivery": 11,
+    "food.cafe": 12,
+    "food.cafe:커피": 13,
+    "shopping": 20,
+    "subscription": 21,
+    "shopping.online": 22,
+    "salary": 30,
+    "financial_income": 31,
+    "education": 40,
+    "education.academy": 41,
+    "entertainment": 50,
+    "entertainment.lottery": 51,
+    "insurance": 60,
+    "insurance.nonlife": 61,
+    "medical": 70,
+    "other_income": 80,
+    "other_income.prize": 81,
+    "finance": 85,
+    "finance.tax": 86,
+    "finance.tax:국세": 87,
+    "living": 95,
+    "living.goods": 96,
+    "uncategorized_expense": 90,
+    "uncategorized_income": 91,
+    "card_bill_unknown": 92,
+}
 LOOKUP = CategoryLookup(
     map={
         ("지출", "식비", None): 10,
+        ("지출", "카페/간식", None): 12,
         ("지출", "온라인쇼핑", None): 20,
         ("지출", "온라인쇼핑", "서비스구독"): 21,
         ("수입", "급여", None): 30,
         ("수입", "금융수입", None): 31,
+        ("수입", "기타수입", None): 80,
     },
     uncategorized_expense=90,
     uncategorized_income=91,
     card_bill_unknown=92,
+    kinds={category: "income" for category in (30, 31, 80, 81, 91)},
+    keys=CATEGORY_IDS,
+    parents={11: 10, 12: 10, 13: 12, 22: 20, 41: 40, 51: 50, 61: 60, 81: 80, 86: 85, 87: 86, 96: 95},
 )
 BASE = datetime(2026, 5, 10, 12, 0, 0)
 _next_id = iter(range(1, 100000))
@@ -190,23 +223,72 @@ def test_cash_placeholder_row_is_internal():
 @pytest.mark.parametrize(
     ("description", "amount", "nature", "word", "category"),
     [
-        ("쿠팡", -30_000, "expense", "쿠팡", 20),
-        ("쿠팡이츠", 10_000, "refund", "쿠팡이츠", 10),  # 쿠팡보다 쿠팡이츠를 먼저 본다
+        ("쿠팡", -30_000, "expense", "쿠팡", 22),
+        ("쿠팡이츠", 10_000, "refund", "쿠팡이츠", 11),  # 쿠팡보다 긴 쿠팡이츠가 이긴다
         ("업비트 입금", -20_000, "asset_move", "업비트", None),
-        ("OO피아노", -100_000, "expense", "피아노", 90),
-        ("홍길동(OO로또)", -5_000, "expense", "로또", 90),
-        ("OO손해보험", 300_000, "refund", "손해보험", 90),
+        ("OO피아노", -100_000, "expense", "피아노", 41),
+        ("홍길동(OO로또)", -5_000, "expense", "로또", 51),
+        ("홍길동(OO로또)", 50_000, "income", "로또", 81),  # 당첨금은 기타수입이다
+        ("OO손해보험", 300_000, "refund", "손해보험", 70),  # 보험금은 쓴 병원비를 돌려받는 돈으로 본다
+        ("국세환급", 120_000, "refund", "국세환급", 87),  # 세금 환급은 낸 세금에서 뺀다
+        ("OO철학원", -50_000, "expense", "철학원", 95),  # '학원'보다 길다. 생활 서비스가 없으면 대분류로 간다
     ],
 )
 def test_names_tell_what_a_transfer_was(description, amount, nature, word, category):
     item = row("이체", "이체", amount, ACCOUNT, description=description)
     decision = classify([item])[item.id]
     assert (decision.nature, decision.nature_reason, decision.category_id) == (nature, f"named:{word}", category)
+    assert decision.category_source == ("map" if category else "auto")
+
+
+@pytest.mark.parametrize(
+    ("description", "amount"),
+    [
+        ("국세환급", -120_000),  # 들어온 돈에만 쓰는 이름이다
+        ("가나우체국", 30_000),  # 환불인지 정산인지 이름만으로 모른다
+        ("배민수", -30_000),  # 사람 이름 안의 짧은 말은 사전에 넣지 않았다
+    ],
+)
+def test_names_that_do_not_decide_stay_for_review(description, amount):
+    item = row("이체", "이체", amount, ACCOUNT, description=description)
+    decision = classify([item])[item.id]
+    assert (decision.nature, decision.nature_reason) == ("undetermined", "unknown_transfer")
 
 
 def test_card_rows_keep_what_the_file_says():
     item = row("지출", "식비", -9_000, CARD, description="쿠팡")
     assert classify([item])[item.id].category_id == 10  # 이름보다 뱅크샐러드 분류가 먼저다
+
+
+def test_names_narrow_the_file_category_within_its_group():
+    cafe = row("지출", "식비", -5_000, CARD, description="이디야커피 OO점")
+    refund = row("지출", "식비", 5_000, CARD, description="이디야커피 OO점")
+    mapped = row("지출", "카페/간식", -5_000, CARD, description="가나다라")
+    decisions = classify([cafe, refund, mapped])
+    assert (decisions[cafe.id].category_id, decisions[cafe.id].category_source) == (13, "map")
+    assert decisions[refund.id].category_id == 13  # 취소는 쓴 곳의 카테고리로 되돌린다
+    assert decisions[mapped.id].category_id == 12  # 사전에 없으면 뱅크샐러드 분류를 따른다
+
+
+def test_names_fill_what_the_file_left_uncategorized():
+    item = row("지출", "새로운분류", -3_000, CARD, description="다이소 OO점")
+    decision = classify([item])[item.id]
+    assert (decision.nature, decision.category_id, decision.category_source) == ("expense", 96, "map")
+
+
+def test_income_rows_are_narrowed_only_within_income():
+    prize = row("수입", "기타수입", 50_000, ACCOUNT, description="OO로또")
+    refund_like = row("수입", "기타수입", 30_000, ACCOUNT, description="쿠팡")
+    decisions = classify([prize, refund_like])
+    assert (decisions[prize.id].nature, decisions[prize.id].category_id) == ("income", 81)
+    assert (decisions[refund_like.id].nature, decisions[refund_like.id].category_id) == ("income", 80)
+
+
+def test_rules_still_beat_the_dictionary():
+    item = row("이체", "이체", -30_000, ACCOUNT, description="쿠팡")
+    rule = RuleView(id=1, description_contains="쿠팡", set_category_id=10)
+    decision = classify([item], rules=[rule])[item.id]
+    assert (decision.nature, decision.category_id, decision.category_source) == ("expense", 10, "rule")
 
 
 def test_money_sent_to_a_linked_pay_is_a_charge():
@@ -216,6 +298,14 @@ def test_money_sent_to_a_linked_pay_is_a_charge():
     assert (decisions[out.id].nature, decisions[out.id].nature_reason) == ("funding", "named_charge")
     assert (decisions[back.id].nature, decisions[back.id].nature_reason) == ("internal", "named_pay")
     assert classify([out])[out.id].nature == "undetermined"  # 머니가 연결되지 않은 페이는 이름만으로 정하지 않는다
+
+
+def test_longer_names_beat_a_linked_pay_name():
+    stocks = row("이체", "이체", -500_000, ACCOUNT, description="카카오페이증권")
+    charge = row("이체", "이체", -50_000, ACCOUNT, description="카카오페이 충전")
+    decisions = classify_rows([stocks, charge], [], [], LOOKUP, pays=("카카오페이",))
+    assert (decisions[stocks.id].nature, decisions[stocks.id].nature_reason) == ("asset_move", "named:카카오페이증권")
+    assert (decisions[charge.id].nature, decisions[charge.id].nature_reason) == ("funding", "named_charge")
 
 
 def test_one_won_is_an_account_check():
