@@ -147,26 +147,155 @@ def test_migrations_can_be_reversed(database_url):
 
 
 def test_default_categories_follow_the_chosen_order(session):
-    expenses = session.scalars(select(Category.name).where(Category.kind == "expense").order_by(Category.sort_order)).all()
-    assert expenses[:15] == [
+    expenses = session.scalars(
+        select(Category.name)
+        .where(Category.kind == "expense", Category.parent_id.is_(None))
+        .order_by(Category.sort_order)
+    ).all()
+    assert expenses[:17] == [
         "식비",
         "주거비",
         "의류",
         "생활비",
         "쇼핑",
         "엔터테인먼트",
+        "운동",
         "교육비",
         "보험",
         "통신",
         "교통",
         "의료·건강",
         "경조사·회비",
+        "기부",
         "세금·공과금",
         "뷰티·미용",
         "반려동물",
     ]
     # 목록에 없던 카테고리도 지우지 않고 뒤에 둔다. 합치면 되돌릴 수 없기 때문이다.
-    assert expenses[15:] == ["여행", "자동차", "구독료", "도서", "카드대금(상세 없음)", "미분류 지출"]
+    assert expenses[17:] == ["여행", "자동차", "구독료", "도서", "카드대금(상세 없음)", "미분류 지출"]
+
+
+def test_detailed_categories_sit_under_their_major(session):
+    rows = session.execute(
+        text(
+            "SELECT c.key, c.kind, p.key AS parent, p.kind AS parent_kind FROM category c "
+            "JOIN category p ON p.id = c.parent_id"
+        )
+    ).all()
+    assert len(rows) > 300
+    for row in rows:
+        assert row.kind == row.parent_kind
+        expected = row.key.partition(":")[0] if ":" in row.key else row.key.partition(".")[0]
+        assert row.parent == expected, row.key
+
+
+def test_category_tree_migration_keeps_choices_and_reverses(database_url):
+    admin = create_engine(normalize_url(database_url), isolation_level="AUTOCOMMIT")
+    with admin.connect() as connection:
+        connection.execute(text("DROP DATABASE IF EXISTS tree_check"))
+        connection.execute(text("CREATE DATABASE tree_check"))
+    target = create_engine(make_url(normalize_url(database_url)).set(database="tree_check"))
+    config = Config("alembic.ini")
+
+    def category_of(connection, description: str) -> int:
+        return connection.execute(
+            text("SELECT s.category_id FROM txn_split s JOIN txn t ON t.id = s.txn_id WHERE t.description = :description"),
+            {"description": description},
+        ).scalar_one()
+
+    def mapped_key(connection, major: str) -> str:
+        return connection.execute(
+            text(
+                "SELECT c.key FROM category_map m JOIN category c ON c.id = m.category_id "
+                "WHERE m.source_major = :major AND m.source_minor IS NULL"
+            ),
+            {"major": major},
+        ).scalar_one()
+
+    with target.begin() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "0006")
+        batch = connection.execute(
+            text("INSERT INTO import_batch (source, file_sha256, status, parser_version) VALUES ('t', 'x', 'applied', '1') RETURNING id")
+        ).scalar_one()
+        instrument = connection.execute(
+            text("INSERT INTO instrument (source_name, display_name) VALUES ('카드', '카드') RETURNING id")
+        ).scalar_one()
+        # 앱에 운동이 없던 때 직접 만든 카테고리
+        custom = connection.execute(
+            text("INSERT INTO category (key, name, kind, sort_order) VALUES ('custom_test0001', '운동', 'expense', 175) RETURNING id")
+        ).scalar_one()
+        for index, (description, major, category, source) in enumerate(
+            [("헬스장", "문화/여가", "custom_test0001", "user"), ("카페", "카페/간식", "food", "map")]
+        ):
+            txn = connection.execute(
+                text(
+                    "INSERT INTO txn (key_base, occurrence, occurred_at, occurred_date, source_type, source_major, source_minor, "
+                    "description, source_amount, currency, instrument_id, first_batch_id, last_seen_batch_id) "
+                    "VALUES (:key, 1, '2026-01-01 10:00:00', '2026-01-01', '지출', :major, '미분류', :description, -1000, 'KRW', "
+                    ":instrument, :batch, :batch) RETURNING id"
+                ),
+                {"key": f"k{index}", "major": major, "description": description, "instrument": instrument, "batch": batch},
+            ).scalar_one()
+            connection.execute(
+                text(
+                    "INSERT INTO txn_split (txn_id, amount, nature, category_id, category_source) "
+                    "SELECT :txn, -1000, 'expense', id, :source FROM category WHERE key = :category"
+                ),
+                {"txn": txn, "source": source, "category": category},
+            )
+
+        command.upgrade(config, "head")
+        sports = connection.execute(text("SELECT id, is_system FROM category WHERE key = 'sports'")).one()
+        assert (sports.id, sports.is_system) == (custom, False)  # 같은 이름으로 만든 카테고리를 대분류로 쓴다
+        assert connection.execute(text("SELECT count(*) FROM category WHERE name = '운동'")).scalar_one() == 1
+        assert mapped_key(connection, "카페/간식") == "food.cafe"
+        connection.execute(
+            text(
+                "UPDATE txn_split SET category_id = (SELECT id FROM category WHERE key = 'food.cafe:커피') "
+                "WHERE txn_id = (SELECT id FROM txn WHERE description = '카페')"
+            )
+        )
+        line = connection.execute(
+            text(
+                "SELECT category_key, category_name, middle_category_key, leaf_category_key FROM report_lines "
+                "WHERE description = '카페'"
+            )
+        ).one()
+        assert tuple(line) == ("food", "식비", "food.cafe", "food.cafe:커피")
+
+        command.downgrade(config, "0006")
+        kept = connection.execute(text("SELECT key, name FROM category WHERE id = :id"), {"id": custom}).one()
+        assert kept.key.startswith("custom_") and kept.name == "운동"
+        assert category_of(connection, "헬스장") == custom
+        assert category_of(connection, "카페") == connection.execute(text("SELECT id FROM category WHERE key = 'food'")).scalar_one()
+        assert mapped_key(connection, "카페/간식") == "food"
+        assert connection.execute(text("SELECT count(*) FROM category WHERE parent_id IS NOT NULL")).scalar_one() == 0
+        assert connection.execute(text("SELECT count(*) FROM category WHERE key IN ('sports', 'donation')")).scalar_one() == 0
+    target.dispose()
+    with admin.connect() as connection:
+        connection.execute(text("DROP DATABASE tree_check"))
+    admin.dispose()
+
+
+def test_dictionary_names_land_in_detailed_categories_and_reports_roll_up(session):
+    rows = [
+        fx.tx("2026-02-02 10:00:00", "지출", "카페/간식", "커피", "이디야커피 가나점", -4_500, CARD),
+        fx.tx("2026-02-03 10:00:00", "이체", "이체", "미분류", "가나필라테스", -150_000, BANK),
+        fx.tx("2026-02-04 10:00:00", "이체", "이체", "미분류", "국세환급", 80_000, BANK),
+        fx.tx("2026-02-05 10:00:00", "이체", "이체", "미분류", "초록우산 어린이재단", -30_000, BANK),
+    ]
+    load(session, rows=rows)
+    lines = {line.category_key: line.amount for line in reports.category_breakdown(session)}
+    assert lines == {"food": 4_500, "sports": 150_000, "donation": 30_000, "finance": -80_000}
+    leaves = dict(session.execute(text("SELECT description, leaf_category_key FROM report_lines")).all())
+    assert leaves == {
+        "이디야커피 가나점": "food.cafe:커피",
+        "가나필라테스": "sports.pilates",
+        "국세환급": "finance.tax:국세",
+        "초록우산 어린이재단": "donation.charity",
+    }
+    assert reports.review_counts(session).undetermined == 0
 
 
 def test_taxonomy_migration_moves_only_automatic_choices(database_url):

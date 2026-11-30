@@ -12,12 +12,14 @@ import json
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
-from sqlalchemy import Connection, LargeBinary, Numeric, inspect, select, text
+from sqlalchemy import Connection, LargeBinary, Numeric, Uuid, inspect, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 from sqlalchemy.types import Date, DateTime
 
+import app.assistant.models  # noqa: F401 - 비서 기록도 백업한다
 import app.ops_models  # noqa: F401 - 메타데이터에 운영 테이블을 등록한다
 from app.config import Settings
 from app.ledger.models import Base
@@ -27,7 +29,8 @@ MAGIC = b"LEDGERBK1"
 PURPOSE = "backup"
 MAX_BACKUP_BYTES = 4_000_000  # Vercel 응답 한도 4.5MB 안쪽
 EXCLUDED_TABLES = {"auth_session"}  # 복원 후 다시 로그인하면 된다
-EXCLUDED_COLUMNS = {("import_batch", "raw_zip")}  # 격리 파일은 약한 암호라 백업에 넣지 않는다
+EXCLUDED_COLUMNS = {("import_batch", "raw_zip"), ("assistant_connection", "token_hash"),
+                    ("assistant_connection", "owner_sub"), ("assistant_connection", "connected_at")}
 
 
 class BackupTooLarge(Exception):
@@ -47,6 +50,8 @@ def _encode(value: Any) -> Any:
         return value.isoformat()
     if isinstance(value, Decimal):
         return format(value, "f")
+    if isinstance(value, UUID):
+        return str(value)
     if isinstance(value, (bytes, memoryview)):
         return base64.b64encode(bytes(value)).decode()
     return value
@@ -63,6 +68,8 @@ def _decode(column, value: Any) -> Any:
         return Decimal(value)
     if isinstance(column.type, LargeBinary):
         return base64.b64decode(value)
+    if isinstance(column.type, Uuid):
+        return UUID(value)
     if isinstance(column.type, JSONB):
         return value
     return value
@@ -125,14 +132,20 @@ def restore_payload(connection: Connection, payload: dict[str, Any]) -> dict[str
 
     # 옛 버전의 백업은 그 버전의 스키마로 복원하므로 이후에 생긴 테이블은 아직 없다.
     existing = set(inspect(connection).get_table_names())
+    for name in ("assistant_thread", "assistant_connection"):
+        if name in existing and payload["tables"].get(name):
+            connection.execute(Base.metadata.tables[name].delete())
     counts: dict[str, int] = {}
     for table in _tables():
+        if table.name not in existing:
+            continue
         rows = payload["tables"].get(table.name, [])
         counts[table.name] = len(rows)
         if not rows:
             continue
         columns = {column.name: column for column in table.columns}
-        decoded = [{key: _decode(columns[key], value) for key, value in row.items()} for row in rows]
+        decoded = [{key: _decode(columns[key], value) for key, value in row.items()
+                    if (table.name, key) not in EXCLUDED_COLUMNS} for row in rows]
         connection.execute(table.insert(), decoded)
 
     # 복원한 ID 다음부터 새 행이 들어가도록 시퀀스를 맞춘다

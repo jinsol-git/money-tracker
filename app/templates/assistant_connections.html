@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% set nav = "settings" %}
+{% block title %}연결 · 가계부{% endblock %}
+{% macro otp(id, required=false) %}
+  {% if needs_otp %}
+  <label for="{{ id }}">OTP 코드</label>
+  <input id="{{ id }}" name="otp_code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"{% if required %} required{% endif %}>
+  {% endif %}
+{% endmacro %}
+{% block content %}
+<h1>설정</h1>
+<nav class="tabs" aria-label="설정 메뉴"><a href="/settings">일반</a><a href="/settings/connections" aria-current="page">연결</a></nav>
+{% if message %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}
+{% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+<section class="card">
+  <h2>Grok Bot</h2>
+  <p class="hint">{% if connection.token_hash %}연결 키 발급됨 · {{ connection.connected_at | kst }}{% else %}연결 키 미발급{% endif %}</p>
+  <label for="assistant-endpoint">MCP 주소</label>
+  <input id="assistant-endpoint" class="assistant-copy" value="{{ endpoint }}" readonly>
+  {% if token %}
+  <label for="assistant-key">Authorization 헤더 값</label>
+  <input id="assistant-key" class="assistant-copy" value="Bearer {{ token }}" readonly autocomplete="off">
+  <p class="hint">Grok Bot의 커스텀 MCP 연결에서 이 값을 추가하세요. 이 화면에서만 복사할 수 있습니다.</p>
+  {% endif %}
+  <div class="assistant-actions">
+    <form method="post" action="/settings/connections/key" class="stack" autocomplete="off">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="generate">
+      {{ otp('assistant-key-otp', true) }}
+      <button class="button primary" type="submit">{{ '키 다시 발급' if connection.token_hash else '연결 키 발급' }}</button>
+    </form>
+    {% if connection.token_hash %}
+    <form method="post" action="/settings/connections/key">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="button" type="submit" name="action" value="revoke">연결 해제</button>
+    </form>
+    {% endif %}
+  </div>
+</section>
+<section class="card">
+  <h2>공유할 금융 정보</h2>
+  <form method="post" action="/settings/connections/sharing" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% for key, (title, description) in scopes.items() %}
+    <label class="assistant-check assistant-option">
+      <input type="checkbox" role="switch" name="selected" value="{{ key }}"{% if key in connection.scopes %} checked{% endif %}>
+      <span>{{ title }}<small>{{ description }}</small></span>
+    </label>
+    {% endfor %}
+    {{ otp('assistant-sharing-otp') }}
+    <button class="button primary" type="submit">공유 범위 저장</button>
+  </form>
+</section>
+<section class="card">
+  <h2>반복작업</h2>
+  <p class="hint">Grok Bot에서 반복작업을 만들고 실행 주기와 시간대를 설정하세요.</p>
+  <label for="assistant-routine">반복작업 지시문</label>
+  <textarea id="assistant-routine" class="assistant-copy" rows="6" readonly>{{ routine_prompt }}</textarea>
+</section>
+{% endblock %}

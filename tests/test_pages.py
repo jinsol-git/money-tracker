@@ -2321,17 +2321,18 @@ def amount_of(text: str) -> int:
     return int(text.replace(",", ""))
 
 
-def test_phone_bar_has_five_places_and_marks_the_current_one(client):
+def test_phone_bar_includes_the_assistant_and_marks_the_current_page(client):
     for path, label in (
         ("/", "홈"),
         ("/chart?tab=flow", "차트"),
         ("/chart?tab=finance", "차트"),
         ("/transactions", "기록"),
         ("/review", "검토"),
+        ("/assistant", "비서 공간"),
         ("/settings", "설정"),
     ):
         dock = dock_of(client.client.get(path).text)
-        assert re.findall(r"<span>([^<]+)</span>", dock) == ["홈", "차트", "기록", "검토", "설정"]
+        assert re.findall(r"<span>([^<]+)</span>", dock) == ["홈", "차트", "기록", "검토", "비서", "설정"]
         assert re.findall(r'aria-current="page">\s*<svg.*?</svg>\s*<span>([^<]+)</span>', dock, re.S) == [label], path
 
 

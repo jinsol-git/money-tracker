@@ -34,14 +34,16 @@ VIRTUAL_CARD_SUFFIX = "카드 (대금으로만 확인)"
 
 def load_lookup(session: Session) -> CategoryLookup:
     entries = session.scalars(select(CategoryMap)).all()
-    categories = session.execute(select(Category.key, Category.id, Category.kind)).all()
-    keys = {key: category_id for key, category_id, _ in categories}
+    categories = session.execute(select(Category.key, Category.id, Category.kind, Category.parent_id)).all()
+    keys = {key: category_id for key, category_id, _, _ in categories}
     return CategoryLookup(
         map={(e.source_type, e.source_major, e.source_minor): e.category_id for e in entries},
         uncategorized_expense=keys["uncategorized_expense"],
         uncategorized_income=keys["uncategorized_income"],
         card_bill_unknown=keys["card_bill_unknown"],
-        kinds={category_id: kind for _, category_id, kind in categories},
+        kinds={category_id: kind for _, category_id, kind, _ in categories},
+        keys=keys,
+        parents={category_id: parent for _, category_id, _, parent in categories if parent is not None},
     )
 
 

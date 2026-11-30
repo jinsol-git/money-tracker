@@ -13,7 +13,9 @@ from urllib.parse import urlsplit
 
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
+from app.assistant.mcp import MCP_PATH, authenticate as authenticate_assistant
 from app.auth import sessions
 from app.config import Settings
 from app.deps import get_db, now_of, settings_of
@@ -88,6 +90,9 @@ async def gate(request: Request, db: Session = Depends(get_db)) -> None:
         return
     if path in SIGNED_PATHS:
         await verify_signed_request(request, settings, now, path)
+        return
+    if path == MCP_PATH:
+        await run_in_threadpool(authenticate_assistant, request, db)
         return
 
     cookie = request.cookies.get(settings.session_cookie)

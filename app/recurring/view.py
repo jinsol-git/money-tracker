@@ -76,8 +76,10 @@ QUICK_PICKS: dict[str, tuple[tuple[str, str | None], ...]] = {
         ("expense", "housing"),
         ("expense", "education"),
         ("expense", "entertainment"),
+        ("expense", "sports"),
         ("expense", "beauty"),
         ("expense", "dues"),
+        ("expense", "donation"),
         ("asset_move", None),  # 보증금처럼 돌려받을 돈도 여기다
         ("internal", None),
         ("ignored", None),
@@ -104,7 +106,8 @@ def parse_choice(db: Session, choice: str) -> tuple[str, str] | None:
 
 
 def category_options(db: Session) -> dict[str, list[Category]]:
-    categories = db.scalars(select(Category).order_by(Category.sort_order)).all()
+    """고를 수 있는 대분류. 중분류와 소분류는 가맹점 사전이 채우고 화면은 대분류로 묶어 보여 준다."""
+    categories = db.scalars(select(Category).where(Category.parent_id.is_(None)).order_by(Category.sort_order)).all()
     return {kind: [c for c in categories if c.kind == kind] for kind in ("expense", "income")}
 
 

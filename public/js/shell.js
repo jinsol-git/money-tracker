@@ -77,3 +77,67 @@
     }
   });
 })();
+
+/* 비서 위젯과 분류 후보 선택은 로그인한 화면에서 초기화한다. */
+document.addEventListener("DOMContentLoaded", () => {
+  const widget = document.querySelector("[data-assistant-widget]");
+  if (widget && typeof widget.showModal === "function") {
+    const form = widget.querySelector("[data-assistant-message]");
+    const option = form.querySelector("[data-assistant-preference]");
+    const error = form.querySelector("[data-assistant-error]");
+    const submit = form.querySelector("[type=submit]");
+    document.querySelector("[data-assistant-open]").addEventListener("click", (event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      const page = new URL(window.location.href);
+      if (page.pathname === "/chart") {
+        form.elements.page_view.value = page.searchParams.get("tab") || "category";
+        form.elements.page_month.value = page.searchParams.get("month") || "";
+      }
+      widget.showModal();
+    });
+    option.addEventListener("change", async () => {
+      const selected = option.checked;
+      option.disabled = true;
+      submit.disabled = true;
+      error.hidden = true;
+      try {
+        const response = await fetch("/assistant/preference", {
+          method: "POST",
+          headers: { "X-CSRF-Token": form.elements.csrf_token.value },
+          body: new URLSearchParams({ share_page: String(selected) }),
+        });
+        if (!response.ok) throw new Error("Could not update preference");
+      } catch {
+        option.checked = !selected;
+        error.textContent = "페이지 정보 전달 설정을 저장하지 못했습니다.";
+        error.hidden = false;
+      } finally {
+        option.disabled = false;
+        submit.disabled = false;
+      }
+    });
+  }
+
+  const approval = document.querySelector("[data-assistant-approve]");
+  if (approval) {
+    const candidates = [...document.querySelectorAll("[data-assistant-candidate]")];
+    const selectAll = approval.querySelector("[data-assistant-select-all]");
+    const toggle = selectAll.querySelector("input");
+    const submit = document.querySelector("[data-assistant-approve-button]");
+    const sync = () => {
+      const count = candidates.filter((option) => option.checked).length;
+      toggle.checked = count === candidates.length;
+      toggle.indeterminate = count > 0 && count < candidates.length;
+      submit.disabled = count === 0;
+      submit.textContent = count ? `${count}건 승인` : "선택 승인";
+    };
+    for (const candidate of candidates) candidate.addEventListener("change", sync);
+    toggle.addEventListener("change", () => {
+      for (const candidate of candidates) candidate.checked = toggle.checked;
+      sync();
+    });
+    selectAll.hidden = false;
+    sync();
+  }
+});

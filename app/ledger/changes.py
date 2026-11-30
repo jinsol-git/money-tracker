@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 
 from sqlalchemy import select
@@ -51,19 +51,25 @@ def apply_change(
     origin: str = "user",
     summary: str = "",
 ) -> ChangeSet:
-    if nature is None and category_id is None:
-        raise ChangeError("empty")
-    if nature is not None and nature not in NATURES:
-        raise ChangeError("unknown_nature")
-    category = session.get(Category, category_id) if category_id is not None else None
-    if category_id is not None and category is None:
-        raise ChangeError("unknown_category")
+    return apply_split_changes(session, dict.fromkeys(split_ids, (nature, category_id)), origin=origin, summary=summary)
 
-    ids = list(split_ids)
-    splits = session.scalars(select(TxnSplit).where(TxnSplit.id.in_(ids))).all()
-    if len(splits) != len(set(ids)):
+
+def apply_split_changes(
+    session: Session, changes: Mapping[int, tuple[str | None, int | None]], *, origin: str = "user", summary: str = "",
+) -> ChangeSet:
+    """거래마다 다른 분류도 한 변경 이력으로 저장하고 한 번에 재계산한다."""
+    if not changes or any(nature is None and category_id is None for nature, category_id in changes.values()):
+        raise ChangeError("empty")
+    splits = session.scalars(select(TxnSplit).where(TxnSplit.id.in_(changes)).order_by(TxnSplit.id)).all()
+    if len(splits) != len(changes):
         raise ChangeError("unknown_split")
     for split in splits:
+        nature, category_id = changes[split.id]
+        if nature is not None and nature not in NATURES:
+            raise ChangeError("unknown_nature")
+        category = session.get(Category, category_id) if category_id is not None else None
+        if category_id is not None and category is None:
+            raise ChangeError("unknown_category")
         _check_category(session, split, nature, category)
 
     change_set = ChangeSet(origin=origin, summary=summary)
@@ -71,6 +77,7 @@ def apply_change(
     session.flush()
 
     for split in splits:
+        nature, category_id = changes[split.id]
         if nature is not None and split.nature != nature:
             session.add(
                 Assignment(

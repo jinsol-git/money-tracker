@@ -1068,6 +1068,17 @@ def review_counts(session: Session) -> ReviewCounts:
     return ReviewCounts(int(row.undetermined), int(row.large_inflows), int(row.uncategorized))
 
 
+def assistant_review_items(session: Session, limit: int, offset: int = 0, split_id: int | None = None) -> list[LineItem]:
+    rows = session.execute(text(f"""
+        SELECT {LINE_COLUMNS} FROM report_lines
+        WHERE ({UNDETERMINED} OR {UNCATEGORIZED})
+            AND (CAST(:split_id AS bigint) IS NULL OR split_id = :split_id)
+        ORDER BY ABS(amount) DESC, occurred_date DESC, split_id
+        LIMIT :limit OFFSET :offset
+        """), {"split_id": split_id, "limit": limit, "offset": offset})
+    return [_line_item(row) for row in rows]
+
+
 def data_status(session: Session) -> DataStatus:
     latest = session.scalar(
         select(ImportBatch)

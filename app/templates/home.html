@@ -90,6 +90,23 @@
       <noscript><p class="hint">차트는 자바스크립트가 켜져 있어야 보입니다.</p></noscript>
     </section>
     {% endif %}
+    {% if assistant_report or assistant_pending %}
+    <section class="card assistant-report">
+      <div class="assistant-head">
+        <h2>비서가 남긴 말</h2>
+        {% if assistant_pending %}
+        <a href="/assistant">확인할 거래 {{ assistant_pending }}건</a>
+        {% else %}
+        <a href="/assistant#entry-{{ assistant_report.id }}">비서 기록</a>
+        {% endif %}
+      </div>
+      {% if assistant_report %}
+      <p class="hint">{{ assistant_report.created_at | kst }}</p>
+      {% if assistant_report.title %}<h3>{{ assistant_report.title }}</h3>{% endif %}
+      <p class="assistant-text">{{ assistant_report.body }}</p>
+      {% endif %}
+    </section>
+    {% endif %}
   </div>
 
   <section class="home-group">

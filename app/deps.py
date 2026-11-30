@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.assistant.store import connection
 from app.auth import sessions
 from app.config import Settings
 from app.ledger import reports
@@ -43,6 +44,8 @@ def render(request: Request, template: str, status_code: int = 200, **context: A
     auth = getattr(request.state, "auth", None)
     context.setdefault("auth", auth)
     context.setdefault("csrf_token", sessions.csrf_token(settings_of(request), auth) if auth else "")
-    if auth and auth.stage == "full" and "review_badge" not in context:
-        context["review_badge"] = _review_badge(request)
+    if auth and auth.stage == "full":
+        context["assistant_share_page"] = connection(request.state.db).share_page
+        if "review_badge" not in context:
+            context["review_badge"] = _review_badge(request)
     return request.app.state.templates.TemplateResponse(request, template, context, status_code=status_code)
